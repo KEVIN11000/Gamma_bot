@@ -81,6 +81,7 @@ def interpretar_aviso_ia() -> Any:
         try:
             from google import genai
             from google.genai import types
+            from logic.ai_service import AIService
 
             client = genai.Client(api_key=api_key)
             prompt = (
@@ -93,8 +94,8 @@ def interpretar_aviso_ia() -> Any:
                 "calcula la fecha correcta. Si no especifica hora, asume 09:00.\n"
                 f"Texto: {texto}"
             )
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+            resp = AIService._generate_with_model_fallback(
+                client=client,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"
@@ -246,7 +247,8 @@ def create_aviso() -> Any:
         }
         res_cal = agente_horas.guardar_aviso_calendar(datos_evento)
         if "✅" in str(res_cal):
-            event_id = f"gcal-{aviso_id}"
+            real_event_id = getattr(agente_horas, "last_calendar_event_id", "") or ""
+            event_id = real_event_id if real_event_id else f"gcal-{aviso_id}"
     except Exception as e_cal:
         logger.warning(f"Error sincronizando aviso en Calendar: {e_cal}")
 
@@ -357,7 +359,8 @@ def update_aviso(aviso_id: str) -> Any:
             }
         )
         if "✅" in str(res_cal):
-            target["event_id"] = f"gcal-{aviso_id}"
+            real_event_id = getattr(agente_horas, "last_calendar_event_id", "") or ""
+            target["event_id"] = real_event_id if real_event_id else f"gcal-{aviso_id}"
     except Exception as e_cal:
         logger.warning(f"Error actualizando aviso en Calendar: {e_cal}")
 

@@ -1,4 +1,6 @@
+from datetime import timedelta
 import os
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch, MagicMock
@@ -42,19 +44,24 @@ def test_unauthorized_access(client):
 
 
 def test_health_with_key(client):
+    expected_version = (
+        (Path(__file__).resolve().parent.parent / "VERSION")
+        .read_text(encoding="utf-8")
+        .strip()
+    )
     res = client.get("/api/v1/health", headers={"X-API-KEY": "test-secret-key"})
     assert res.status_code == 200
     data = res.get_json()
     assert data["status"] == "ok"
     assert data["sheets_connected"] is True
     assert data["calendar_connected"] is True
-    assert data["version"] == "2.1.4"
+    assert data["version"] == expected_version
     assert data["mobile_version"] == "0.0.10"
     assert (
         data["download_url"]
         == "https://github.com/KEVIN11000/Gamma_Mobile/releases/latest"
     )
-    assert data["version_api"] == "2.1.4"
+    assert data["version_api"] == expected_version
     assert data["latest_app_version"] == "0.0.10"
 
 
@@ -970,14 +977,17 @@ def test_contracts_parity_and_remediation(client):
         assert "dia_vencimiento" in primera
 
     # 3. Interpretación de aviso con fecha futura
+    from logic.logic import get_now_py
+
+    fecha_futura = (get_now_py() + timedelta(days=10)).strftime("%d/%m/%Y")
     res_aviso = client.post(
         "/api/v1/ia/interpretar/aviso",
         headers=headers,
-        json={"texto": "Reunión de balance el 25/11/2026 a las 15:00"},
+        json={"texto": f"Reunión de balance el {fecha_futura} a las 15:00"},
     )
     assert res_aviso.status_code == 200
     aviso_data = res_aviso.get_json()
-    assert "25/11/2026" in aviso_data["fecha_evento"]
+    assert fecha_futura in aviso_data["fecha_evento"]
     assert "15:00" in aviso_data["fecha_evento"]
     assert aviso_data["dias_restantes"] >= 1
 

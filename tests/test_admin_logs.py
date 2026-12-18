@@ -87,6 +87,33 @@ class TestAdminLogs(unittest.TestCase):
         mock_closing.assert_called_once()
         mock_informe.assert_called_once()
 
+    def test_admin_logs_sanitizes_bot_tokens_from_disk(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        client = self._make_app("clave_secreta_vigia")
+        import flask_app as fa_mod
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fake_src = Path(tmp_dir) / "src"
+            fake_src.mkdir(parents=True, exist_ok=True)
+            log_file = fake_src / "gen_log.txt"
+            log_file.write_text(
+                "[2026-12-14 08:33:08] ProxyError https://api.telegram.org/bot987654321:SECRET_XYZ/sendMessage?chat_id=1\n",
+                encoding="utf-8",
+            )
+            with patch.object(fa_mod, "__file__", str(fake_src / "flask_app.py")):
+                resp = client.get(
+                    "/admin/logs?lines=10",
+                    headers={"X-Cron-Secret": "clave_secreta_vigia"},
+                )
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        joined = "\n".join(data["lines"])
+        self.assertNotIn("987654321:SECRET_XYZ", joined)
+        self.assertIn("/bot[TELEGRAM_TOKEN_REDACTED]/sendMessage", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,7 @@ import config  # noqa: E402
 
 config.validate_production_config()
 from com.bot import GAMMA  # noqa: E402
-from logger_config import setup_logger  # noqa: E402
+from logger_config import sanitize_sensitive_text, setup_logger  # noqa: E402
 from logic.cron_jobs import (  # noqa: E402
     notificacion_clima,
     resumen_semanal,
@@ -381,7 +381,10 @@ def admin_logs() -> Any:
             with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                 all_lines = f.readlines()
                 total = len(all_lines)
-                lines = [line.rstrip("\r\n") for line in all_lines[-lines_count:]]
+                lines = [
+                    sanitize_sensitive_text(line.rstrip("\r\n"))
+                    for line in all_lines[-lines_count:]
+                ]
         except Exception as e:
             logger.error(f"Error leyendo gen_log.txt: {e}")
 

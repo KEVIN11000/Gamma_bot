@@ -31,6 +31,15 @@ with patch("com.bot.GAMMA") as MockGamma, patch(
     from flask_app import app  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def reset_weather_cache() -> Any:
+    from logic.cron_jobs import clear_clima_cache
+
+    clear_clima_cache()
+    yield
+    clear_clima_cache()
+
+
 @pytest.fixture
 def client() -> Any:
     app.config["TESTING"] = True
@@ -224,3 +233,154 @@ def test_cron_notificacion_clima_aborta_si_falla_servicio() -> None:
         exito = notificacion_clima(mock_bot, 123456)
         assert exito is False
         mock_bot.send_message.assert_not_called()
+
+
+def test_clima_cache_hit_avoids_duplicate_http_calls(client: Any) -> None:
+    """Verifica que dos consultas dentro del TTL ejecutan solo 1 llamada HTTP."""
+    fake_open_meteo_response = {
+        "daily": {
+            "weathercode": [1],
+            "temperature_2m_max": [30.0],
+            "temperature_2m_min": [20.0],
+            "precipitation_probability_max": [10],
+            "windspeed_10m_max": [11.0],
+        },
+        "current_weather": {"temperature": 27.5},
+    }
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = fake_open_meteo_response
+
+    with patch("requests.get", return_value=mock_resp) as mock_get:
+        res1 = client.get(
+            "/api/v1/clima",
+            headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.1"},
+        )
+        res2 = client.get(
+            "/api/v1/clima",
+            headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.1"},
+        )
+
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert res2.get_json()["temperatura_actual"] == 27.5
+    assert mock_get.call_count == 1
+
+
+def test_clima_uses_stale_cache_on_429_after_ttl_expired(
+    client: Any, monkeypatch: Any
+) -> None:
+    """Verifica uso de caché stale si Open-Meteo devuelve 429 tras vencer el TTL."""
+    import logic.cron_jobs as cj
+
+    monkeypatch.setenv("CLIMA_CACHE_TTL_SECONDS", "60")
+    monkeypatch.setenv("CLIMA_STALE_MAX_SECONDS", "3600")
+
+    ok_resp = MagicMock()
+    ok_resp.status_code = 200
+    ok_resp.json.return_value = {
+        "daily": {
+            "weathercode": [2],
+            "temperature_2m_max": [29.0],
+            "temperature_2m_min": [19.0],
+            "precipitation_probability_max": [20],
+            "windspeed_10m_max": [12.0],
+        },
+        "current_weather": {"temperature": 26.0},
+    }
+
+    rate_limit_resp = MagicMock()
+    rate_limit_resp.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        "429 Client Error: Too Many Requests"
+    )
+
+    with patch("requests.get", side_effect=[ok_resp, rate_limit_resp, rate_limit_resp]):
+        with patch("logic.cron_jobs.time.monotonic", return_value=1000.0):
+            res1 = client.get(
+                "/api/v1/clima",
+                headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.2"},
+            )
+        with patch("logic.cron_jobs.time.monotonic", return_value=1120.0):
+            res2 = client.get(
+                "/api/v1/clima",
+                headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.2"},
+            )
+
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert res2.get_json()["condicion"] == "Parcialmente nublado"
+    assert res2.get_json()["temperatura_actual"] == 26.0
+    assert cj._CLIMA_CACHE is not None
+
+
+def test_clima_falls_back_to_secondary_provider_on_429(client: Any) -> None:
+    """Si Open-Meteo devuelve 429, usa el proveedor secundario Met.no."""
+    rate_limit_resp = MagicMock()
+    rate_limit_resp.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        "429 Client Error: Too Many Requests"
+    )
+
+    metno_resp = MagicMock()
+    metno_resp.status_code = 200
+    metno_resp.json.return_value = {
+        "properties": {
+            "timeseries": [
+                {
+                    "data": {
+                        "instant": {
+                            "details": {"air_temperature": 28.4, "wind_speed": 4.0}
+                        },
+                        "next_1_hours": {
+                            "summary": {"symbol_code": "rain"},
+                            "details": {"precipitation_amount": 3.2},
+                        },
+                    }
+                },
+                {
+                    "data": {
+                        "instant": {
+                            "details": {"air_temperature": 21.0, "wind_speed": 3.0}
+                        }
+                    }
+                },
+            ]
+        }
+    }
+
+    with patch("requests.get", side_effect=[rate_limit_resp, metno_resp]) as mock_get:
+        res = client.get(
+            "/api/v1/clima",
+            headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.3"},
+        )
+
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["temperatura_actual"] == 28.4
+    assert data["temperatura_min"] == 21.0
+    assert data["temperatura_max"] == 28.4
+    assert data["condicion"] == "Lluvia moderada"
+    assert data["alerta_paraguas"]["necesita_paraguas"] is True
+    assert data["alerta_paraguas"]["probabilidad_lluvia"] >= 60
+    assert mock_get.call_count == 2
+
+
+def test_clima_both_providers_fail_without_cache_returns_unavailable(
+    client: Any,
+) -> None:
+    """Si Open-Meteo y Met.no fallan sin caché previa, retorna Servicio no disponible."""
+    with patch(
+        "requests.get",
+        side_effect=[
+            requests.exceptions.HTTPError("429 Too Many Requests"),
+            requests.exceptions.ConnectTimeout("Met.no timeout"),
+        ],
+    ):
+        res = client.get(
+            "/api/v1/clima",
+            headers={"X-API-KEY": "test-secret-key", "X-Forwarded-For": "10.0.1.4"},
+        )
+
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["condicion"] == "Servicio no disponible"
+    assert data["alerta_paraguas"]["necesita_paraguas"] is False

@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import os
 
+from typing import Any
+
 from google import genai
 from google.genai import types
 
+from config import get_gemini_fallback_models, get_gemini_model
 from logger_config import setup_logger
 from logic.logic import get_now_py, format_timestamp_py  # noqa: F401
 
@@ -13,6 +16,39 @@ logger = setup_logger("ai_service")
 
 
 class AIService:
+    @staticmethod
+    def _is_model_not_found_error(exc: Exception) -> bool:
+        """Detecta si el error proviene de un modelo Gemini retirado o inexistente."""
+        msg = str(exc).lower()
+        return (
+            "404" in msg
+            or "not_found" in msg
+            or "not found" in msg
+            or "no longer available" in msg
+        )
+
+    @staticmethod
+    def _generate_with_model_fallback(
+        client: Any, contents: Any, config: Any = None
+    ) -> Any:
+        """Invoca Gemini usando el modelo configurado con respaldo ante 404 NOT_FOUND."""
+        candidates = [get_gemini_model(), *get_gemini_fallback_models()]
+        for idx, candidate in enumerate(candidates):
+            kwargs: dict[str, Any] = {"model": candidate, "contents": contents}
+            if config is not None:
+                kwargs["config"] = config
+            try:
+                return client.models.generate_content(**kwargs)
+            except Exception as exc:
+                has_more = idx < len(candidates) - 1
+                if has_more and AIService._is_model_not_found_error(exc):
+                    logger.warning(
+                        f"⚠️ Modelo Gemini '{candidate}' no disponible ({exc}); "
+                        f"reintentando con '{candidates[idx + 1]}'."
+                    )
+                    continue
+                raise
+
     @staticmethod
     def procesar_movimiento_con_ia(texto_usuario: str, tipo_movimiento: str) -> dict:
         api_key = os.getenv("GEMINI_API_KEY")
@@ -40,8 +76,8 @@ class AIService:
         )
         try:
             client = genai.Client(api_key=api_key)
-            respuesta_ia = client.models.generate_content(
-                model="gemini-2.5-flash",
+            respuesta_ia = AIService._generate_with_model_fallback(
+                client=client,
                 contents=f"Contexto del Sistema:\n{prompt_sistema}\n\nMensaje del Usuario: {texto_usuario}",
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"
@@ -90,8 +126,8 @@ class AIService:
 
         try:
             client = genai.Client(api_key=api_key)
-            respuesta_ia = client.models.generate_content(
-                model="gemini-2.5-flash",
+            respuesta_ia = AIService._generate_with_model_fallback(
+                client=client,
                 contents=f"Contexto del Sistema:\n{prompt_sistema}\n\nDatos Financieros:\n{contexto}",
             )
             logger.info("🤖 Asesor IA generó insights exitosamente.")
@@ -143,8 +179,8 @@ class AIService:
         try:
             client = genai.Client(api_key=api_key)
             imagen_part = types.Part.from_bytes(data=imagen_bytes, mime_type=mime_type)
-            respuesta_ia = client.models.generate_content(
-                model="gemini-2.5-flash",
+            respuesta_ia = AIService._generate_with_model_fallback(
+                client=client,
                 contents=[imagen_part, prompt_sistema],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"
@@ -210,8 +246,8 @@ class AIService:
         )
         try:
             client = genai.Client(api_key=api_key)
-            respuesta_ia = client.models.generate_content(
-                model="gemini-2.5-flash",
+            respuesta_ia = AIService._generate_with_model_fallback(
+                client=client,
                 contents=f"Contexto del Sistema:\n{prompt_sistema}\n\nMensaje del Usuario: {frase_usuario}",
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"

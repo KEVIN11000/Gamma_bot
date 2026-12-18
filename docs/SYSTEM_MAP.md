@@ -1,8 +1,8 @@
 # SYSTEM MAP — Gamma Bot & Gamma Mobile Backend
 
 > **Inventario Canónico de Verdad del Sistema e Invariantes Operativos**  
-> **Versión del Sistema:** 2.1.4 | **Estado CI/CD:** ✅ 520+ tests pasando  
-> **Última Actualización:** 2026-11-11  
+> **Versión del Sistema:** 2.1.6 | **Estado CI/CD:** ✅ Suite completa en verde  
+> **Última Actualización:** 2026-12-17  
 
 ---
 
@@ -46,7 +46,7 @@ flowchart TD
 |---|---|---|---|
 | **Libro Diario Contable** | Registro atómico de ingresos y egresos con 16 columnas tributarias, cálculo automático de IVA (10%, 5%, Exenta) y determinación de posición fiscal (Débito vs Crédito Fiscal). | REST: `/movimientos`<br/>Telegram: `/gasto`, `/ingreso`<br/>WhatsApp: Mensajes texto/voz | `src/logic/financiero.py`<br/>`src/repositories/sheets_repository.py`<br/>`src/api/v1/routes_movimientos.py` |
 | **Parser NLP Financiero** | Motor regex determinista de alto rendimiento (<5ms) para extracción de montos (`k`, `mil`, `m`), monedas (Gs., USD), comercios paraguayos reconocidos y categorías. | REST: `/movimientos/parse`<br/>WhatsApp webhook<br/>Telegram mensajes libres | `src/utils/nlp_parser.py`<br/>`tests/test_nlp_parser.py` |
-| **OCR Facturas y Comprobantes** | Extracción multimodal con Gemini 2.5 de datos fiscales (RUC, Timbrado, Total, IVA) a partir de imágenes enviadas por el usuario. | REST: `/movimientos/ocr`<br/>Telegram: Envío de fotos | `src/logic/ai_service.py`<br/>`src/com/handlers/finanzas.py` |
+| **OCR Facturas y Comprobantes** | Extracción multimodal con modelo Gemini configurable (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) y fallback automático ante `404 NOT_FOUND` (`GEMINI_FALLBACK_MODELS`) para datos fiscales (RUC, Timbrado, Total, IVA) e interpretación de avisos. | REST: `/movimientos/ocr`, `/ia/interpretar*`<br/>Telegram: Envío de fotos, `/aviso` | `src/logic/ai_service.py`<br/>`src/config.py`<br/>`src/api/v1/routes_avisos.py`<br/>`src/com/handlers/finanzas.py` |
 | **Margen Libre Disponible (MLD)** | Diagnóstico estructural mensual desacoplado de gastos operativos cotidianos: $MLD = SalarioBase - GastosFijos - \sum CuotasFijasActivas$. | REST: `/dashboard/summary`<br/>Telegram: `/balance` | `src/logic/financiero.py`<br/>`src/api/v1/routes_dashboard.py` |
 | **Presupuesto y Gastos Fijos** | Administración de conceptos estructurales (alquiler, internet, servicios) y techos presupuestarios con alertas preventivas al 80% y 100% y cooldown de 24h. | REST: `/presupuesto/*`<br/>Telegram: `/fijos`, `/fijo_set` | `src/services/presupuesto_service.py`<br/>`src/api/v1/routes_presupuesto.py` |
 | **Obligaciones y Desendeudamiento** | Catálogo de pasivos en `Obligaciones_Maestro` (17 columnas, campos `Cuotas` y `Event_ID` legados/deprecados según [guia-saneamiento-obligaciones.md](file:///e:/PG/vcp-s/Gamma_bot/docs/specs/paridad-presupuesto-obligaciones-mobile/guia-saneamiento-obligaciones.md)), soporte de amortización con asiento unificado en Libro Diario, pausa reactiva (`Es_Gasto_Fijo=0`) y estrategias Avalancha vs Bola de Nieve. | REST: `/obligaciones/*`<br/>Telegram: `/deudas`, `/nueva_deuda`, `/abonar`, `/foco` | `src/logic/financiero.py`<br/>`src/api/v1/routes_obligaciones.py`<br/>`src/com/handlers/deudas.py` |
@@ -71,6 +71,14 @@ flowchart TD
 | **Cola Asíncrona (WAL)** | Buffer persistente en SQLite (`cola.db`) para procesamiento de webhooks y desacoplamiento de tiempos de respuesta hacia clientes de chat. | Interno / Webhook WhatsApp | `src/app_queue/` |
 | **Gestión de Dispositivos Push** | Registro idempotente de tokens móviles FCM para envío de alertas a Gamma Mobile Android. | REST: `/dispositivos/*` | `src/adapters/notifications/push_adapter.py`<br/>`src/api/v1/routes_dispositivos.py` |
 
+### 2.4 Dominio Agenda, Clima, Seguridad & Observabilidad
+
+| Módulo / Capacidad | Descripción Operativa | Interfaces Habilitadas | Archivos Ancla |
+|---|---|---|---|
+| **Asistente Climático Resiliente** | Consulta de pronóstico para Asunción con caché TTL en memoria (`CLIMA_CACHE_TTL_SECONDS`, default 1800s), respaldo secundario gratuito (Met.no) ante `429`/caídas y fallback *stale-while-revalidate* (`CLIMA_STALE_MAX_SECONDS`). | REST: `/clima`, `/dashboard/summary`<br/>Cron: `/cron/clima` | `src/logic/cron_jobs.py`<br/>`src/api/v1/routes_clima.py` |
+| **Agenda Google Calendar Resiliente** | Sincronización de avisos y vencimientos con reconexión automática ante `BrokenPipeError`/`OSError(32/104)`, persistencia del `event_id` real de Google Calendar y eliminación idempotente ante `404`/`410`. | REST: `/avisos/*`<br/>Telegram: `/aviso`, `/avisos` | `src/logic/logic.py`<br/>`src/api/v1/routes_avisos.py` |
+| **Sanitización de Secretos y Telemetría** | Filtrado transversal de tokens de Telegram (`/bot<TOKEN>/`), API keys, `Bearer` y secretos de entorno en logs (`gen_log.txt`), `GET /admin/logs`, mensajes de error y reportes Vigía. | Interno / Observabilidad / `/admin/logs` | `src/logger_config.py`<br/>`src/com/core/telemetry.py`<br/>`src/flask_app.py` |
+
 ---
 
 ## 3. Invariantes Críticos No Negociables (System Invariants)
@@ -86,14 +94,15 @@ flowchart TD
 | **INV-F7** | **Preservación de Fórmulas en Sheets Laborales** | Las actualizaciones de asistencia en Google Sheets deben realizarse sobre celdas C:F con `value_input_option="USER_ENTERED"`, preservando intacta la fórmula oficial de cálculo de horas en columna G. | `src/services/sync_service.py` | `tests/test_sync_service.py` |
 | **INV-F8** | **Inmutabilidad Criptográfica de Releases** | Queda prohibido el uso de fallbacks silenciosos a claves efímeras de firma (`debug.keystore`) en pipelines de release. Si los secretos oficiales no están presentes, el job debe abortar con error explícito. | `.github/workflows/` | Verificación por `apksigner` |
 | **INV-A4** | **Garantía de Hoja Única A4 en Liquidación Laboral** | Todo reporte mensual de liquidación de horas (hasta 31 días corridos más cuadro de facturación con IVA) debe compilar estrictamente en una sola página física A4 (ocupación ≤95%, margen libre de seguridad ≥2 cm). | `src/logic/pdf_service.py` | `tests/test_pdf_a4_fit.py` |
+| **INV-S1** | **Sanitización de Secretos en Logs y Telemetría** | Prohibido persistir o exponer tokens de bot Telegram (`/bot<ID>:<TOKEN>/`), API keys, cabeceras `Bearer` o secretos de entorno en `gen_log.txt`, salida de `GET /admin/logs`, mensajes de error al chat o issues de telemetría Vigía. | `src/logger_config.py`<br/>`src/com/core/telemetry.py`<br/>`src/flask_app.py` | `tests/test_log_sanitization.py`<br/>`tests/test_admin_logs.py` |
 
 ---
 
 ## 4. Archivos Ancla y Cobertura de Verificación
 
 ```text
-Suite Total de Pruebas: 506 tests pasando (100% verde)
-Ejecución: uv run pytest
+Suite Total de Pruebas: 546 tests pasando (100% verde)
+Ejecución: python -m pytest
 Herramientas de Calidad: black (formato), flake8 (linter), mypy (tipado estático), bandit (seguridad AST)
 ```
 
@@ -110,4 +119,8 @@ Herramientas de Calidad: black (formato), flake8 (linter), mypy (tipado estátic
 | Modo Edición Asistencia | `src/services/asistencia_service.py` | `tests/test_modo_edicion_asistencia.py`, `tests/test_rectificar_jornada.py` |
 | Auto-Descubrimiento & Capacidades | `src/api/v1/routes_capacidades.py` | `tests/test_mobile_api.py`, `tests/test_api_schemas_v2.py` |
 | Liquidación & Reportes A4 | `src/logic/pdf_service.py` | `tests/test_pdf_a4_fit.py`, `tests/test_services.py` |
+| Servicio IA & Modelo Gemini | `src/logic/ai_service.py`, `src/config.py` | `tests/test_ai_service.py` |
+| Clima & Cron Jobs | `src/logic/cron_jobs.py` | `tests/test_clima_api.py`, `tests/test_cron_jobs.py` |
+| Resiliencia Google Calendar | `src/logic/logic.py`, `src/api/v1/routes_avisos.py` | `tests/test_calendar_resilience.py`, `tests/test_handlers_avisos.py` |
+| Sanitización Logs & Telemetría | `src/logger_config.py`, `src/com/core/telemetry.py` | `tests/test_log_sanitization.py`, `tests/test_admin_logs.py` |
 | API REST Mobile (Gamma Mobile) | `src/api/v1/*` | `tests/test_mobile_api.py`, `tests/test_api_schemas_v2.py` |

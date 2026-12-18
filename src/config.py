@@ -27,6 +27,31 @@ CRON_SECRET: Optional[str] = os.getenv("CRON_SECRET")
 # Simple flag to differentiate dev vs prod (defaults to development)
 FLASK_ENV: str = os.getenv("FLASK_ENV", "development").lower()
 
+DEFAULT_GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+
+
+def get_gemini_model() -> str:
+    """Return the primary Gemini model name from GEMINI_MODEL or default."""
+    configured = os.getenv("GEMINI_MODEL", "").strip()
+    return configured or DEFAULT_GEMINI_MODEL
+
+
+def get_gemini_fallback_models() -> List[str]:
+    """Return deduplicated fallback Gemini models excluding the primary model."""
+    raw = os.getenv("GEMINI_FALLBACK_MODELS", "").strip()
+    if not raw:
+        return []
+    primary = get_gemini_model()
+    seen: Set[str] = {primary}
+    fallbacks: List[str] = []
+    for item in raw.split(","):
+        candidate = item.strip()
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            fallbacks.append(candidate)
+    return fallbacks
+
+
 # Default module state: WhatsApp is disabled by default until explicitly enabled
 _DEFAULT_MODULE_STATES: dict[str, bool] = {
     "whatsapp": False,

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import copy
 import os
+import time
 from datetime import datetime, timedelta  # noqa: F401
 from pathlib import Path
 from typing import Any
 
 import requests
 
-from logger_config import setup_logger
+from logger_config import sanitize_sensitive_text, setup_logger
 from logic.logic import get_now_py
 
 logger = setup_logger("cron_jobs")
@@ -91,7 +93,8 @@ def resumen_semanal(bot: Any, chat_id: Any, spreadsheet_id: Any) -> Any:
 
     except Exception as e:
         logger.error(f"resumen_semanal: {e}")
-        bot.send_message(chat_id, f"❌ Error al generar el resumen semanal: {e}")
+        safe_err = sanitize_sensitive_text(str(e))
+        bot.send_message(chat_id, f"❌ Error al generar el resumen semanal: {safe_err}")
         return False
 
 
@@ -102,6 +105,40 @@ def resumen_semanal(bot: Any, chat_id: Any, spreadsheet_id: Any) -> Any:
 # Coordenadas de Asunción, Paraguay
 ASUNCION_LAT = -25.2867
 ASUNCION_LON = -57.647
+
+# Caché en memoria para proteger contra rate limits (429) de proveedores gratuitos
+_CLIMA_CACHE: dict[str, Any] | None = None
+_CLIMA_CACHE_TS: float = 0.0
+DEFAULT_CLIMA_CACHE_TTL_SECONDS = 1800  # 30 minutos
+DEFAULT_CLIMA_STALE_MAX_SECONDS = 21600  # 6 horas
+
+
+def _get_clima_cache_ttl() -> int:
+    try:
+        return max(
+            0,
+            int(os.getenv("CLIMA_CACHE_TTL_SECONDS", DEFAULT_CLIMA_CACHE_TTL_SECONDS)),
+        )
+    except ValueError:
+        return DEFAULT_CLIMA_CACHE_TTL_SECONDS
+
+
+def _get_clima_stale_max() -> int:
+    try:
+        return max(
+            0,
+            int(os.getenv("CLIMA_STALE_MAX_SECONDS", DEFAULT_CLIMA_STALE_MAX_SECONDS)),
+        )
+    except ValueError:
+        return DEFAULT_CLIMA_STALE_MAX_SECONDS
+
+
+def clear_clima_cache() -> None:
+    """Limpia la caché climática en memoria (útil en tests y refresco forzado)."""
+    global _CLIMA_CACHE, _CLIMA_CACHE_TS
+    _CLIMA_CACHE = None
+    _CLIMA_CACHE_TS = 0.0
+
 
 # Códigos WMO → descripción + emoji
 CODIGOS_CLIMA = {
@@ -126,79 +163,208 @@ CODIGOS_CLIMA = {
 }
 
 
-def obtener_datos_clima() -> dict[str, Any]:
-    """
-    Consulta Open-Meteo (gratuito, sin API key) para Asunción, Paraguay.
-    Retorna un diccionario estructurado compatible con ClimaResponse y cron jobs.
-    Si la consulta falla, devuelve un fallback seguro con mensaje explicativo.
-    """
-    try:
-        url = (
-            f"https://api.open-meteo.com/v1/forecast"
-            f"?latitude={ASUNCION_LAT}&longitude={ASUNCION_LON}"
-            f"&daily=weathercode,temperature_2m_max,temperature_2m_min,"
-            f"precipitation_probability_max,windspeed_10m_max"
-            f"&current_weather=true&timezone=America%2FAsuncion&forecast_days=1"
-        )
-
-        resp = requests.get(url, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
-
-        daily = data.get("daily", {})
-        current = data.get("current_weather", {})
-
-        wmo_codes = daily.get("weathercode", [0])
-        wmo_code = int(wmo_codes[0]) if wmo_codes else 0
-
-        max_temps = daily.get("temperature_2m_max", [0.0])
-        temp_max = float(max_temps[0]) if max_temps else 0.0
-
-        min_temps = daily.get("temperature_2m_min", [0.0])
-        temp_min = float(min_temps[0]) if min_temps else 0.0
-
-        precip_probs = daily.get("precipitation_probability_max", [0])
-        precip_pct = int(precip_probs[0]) if precip_probs else 0
-
-        windspeeds = daily.get("windspeed_10m_max", [0.0])
-        viento = float(windspeeds[0]) if windspeeds else 0.0
-
-        temp_actual = float(current.get("temperature", temp_max))
-
-        emoji, descripcion = CODIGOS_CLIMA.get(
-            wmo_code, ("🌡️", "Condición desconocida")
-        )
-
-        # Alerta contextual de lluvia
-        if precip_pct >= 60:
-            necesita_paraguas = True
-            motivo = "Alta probabilidad de lluvia. ¡No olvides el paraguas!"
-        elif precip_pct >= 35:
-            necesita_paraguas = True
-            motivo = "Posibles lluvias por la tarde. Lleva el paraguas por las dudas."
-        else:
-            necesita_paraguas = False
-            motivo = "Baja probabilidad de precipitaciones."
-
-        actualizado_at = get_now_py().isoformat()
-
+def _build_clima_umbrella_alert(precip_pct: int) -> dict[str, Any]:
+    if precip_pct >= 60:
         return {
-            "temperatura_actual": round(temp_actual, 1),
-            "temperatura_min": round(temp_min, 1),
-            "temperatura_max": round(temp_max, 1),
-            "condicion": descripcion,
-            "alerta_paraguas": {
-                "necesita_paraguas": necesita_paraguas,
-                "probabilidad_lluvia": precip_pct,
-                "motivo": motivo,
-            },
-            "actualizado_at": actualizado_at,
-            "viento": round(viento, 1),
-            "emoji": emoji,
+            "necesita_paraguas": True,
+            "probabilidad_lluvia": precip_pct,
+            "motivo": "Alta probabilidad de lluvia. ¡No olvides el paraguas!",
         }
+    if precip_pct >= 35:
+        return {
+            "necesita_paraguas": True,
+            "probabilidad_lluvia": precip_pct,
+            "motivo": "Posibles lluvias por la tarde. Lleva el paraguas por las dudas.",
+        }
+    return {
+        "necesita_paraguas": False,
+        "probabilidad_lluvia": precip_pct,
+        "motivo": "Baja probabilidad de precipitaciones.",
+    }
 
+
+def _fetch_open_meteo_clima() -> dict[str, Any]:
+    """Consulta Open-Meteo y normaliza la respuesta al contrato ClimaResponse."""
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={ASUNCION_LAT}&longitude={ASUNCION_LON}"
+        f"&daily=weathercode,temperature_2m_max,temperature_2m_min,"
+        f"precipitation_probability_max,windspeed_10m_max"
+        f"&current_weather=true&timezone=America%2FAsuncion&forecast_days=1"
+    )
+
+    resp = requests.get(url, timeout=10)
+    resp.raise_for_status()
+    data = resp.json()
+
+    daily = data.get("daily", {})
+    current = data.get("current_weather", {})
+
+    wmo_codes = daily.get("weathercode", [0])
+    wmo_code = int(wmo_codes[0]) if wmo_codes else 0
+
+    max_temps = daily.get("temperature_2m_max", [0.0])
+    temp_max = float(max_temps[0]) if max_temps else 0.0
+
+    min_temps = daily.get("temperature_2m_min", [0.0])
+    temp_min = float(min_temps[0]) if min_temps else 0.0
+
+    precip_probs = daily.get("precipitation_probability_max", [0])
+    precip_pct = int(precip_probs[0]) if precip_probs else 0
+
+    windspeeds = daily.get("windspeed_10m_max", [0.0])
+    viento = float(windspeeds[0]) if windspeeds else 0.0
+
+    temp_actual = float(current.get("temperature", temp_max))
+    emoji, descripcion = CODIGOS_CLIMA.get(wmo_code, ("🌡️", "Condición desconocida"))
+
+    return {
+        "temperatura_actual": round(temp_actual, 1),
+        "temperatura_min": round(temp_min, 1),
+        "temperatura_max": round(temp_max, 1),
+        "condicion": descripcion,
+        "alerta_paraguas": _build_clima_umbrella_alert(precip_pct),
+        "actualizado_at": get_now_py().isoformat(),
+        "viento": round(viento, 1),
+        "emoji": emoji,
+    }
+
+
+def _map_metno_symbol(symbol_code: str) -> tuple[str, str, int]:
+    """Mapea códigos de símbolo de Met.no a (emoji, descripción, prob_lluvia_base)."""
+    code = (symbol_code or "").lower()
+    if "thunder" in code:
+        return "⛈️", "Tormenta eléctrica", 85
+    if "heavyrain" in code:
+        return "🌧️", "Lluvia intensa", 85
+    if "rain" in code:
+        return "🌧️", "Lluvia moderada", 70
+    if "sleet" in code or "drizzle" in code:
+        return "🌦️", "Llovizna leve", 45
+    if "fog" in code:
+        return "🌫️", "Neblina", 15
+    if "cloudy" in code and "partly" not in code:
+        return "☁️", "Nublado", 15
+    if "partlycloudy" in code:
+        return "⛅", "Parcialmente nublado", 10
+    if "fair" in code:
+        return "🌤️", "Mayormente despejado", 5
+    if "clearsky" in code:
+        return "☀️", "Despejado", 0
+    return "🌤️", "Mayormente despejado", 10
+
+
+def _fetch_secondary_clima() -> dict[str, Any]:
+    """Consulta proveedor secundario gratuito (Met.no) ante 429 o fallo de Open-Meteo."""
+    url = (
+        f"https://api.met.no/weatherapi/locationforecast/2.0/compact"
+        f"?lat={ASUNCION_LAT}&lon={ASUNCION_LON}"
+    )
+    headers = {"User-Agent": "GammaBot/2.1 (+https://github.com/KEVIN11000/Gamma_bot)"}
+    resp = requests.get(url, headers=headers, timeout=10)
+    resp.raise_for_status()
+    data = resp.json()
+
+    timeseries = data.get("properties", {}).get("timeseries", [])
+    if not timeseries:
+        raise ValueError("Respuesta vacía de proveedor secundario Met.no")
+
+    first = timeseries[0].get("data", {})
+    instant = first.get("instant", {}).get("details", {})
+    temp_actual = float(instant.get("air_temperature", 0.0))
+    wind_ms = float(instant.get("wind_speed", 0.0))
+    viento_kmh = round(wind_ms * 3.6, 1)
+
+    temps_24h: list[float] = []
+    precip_amounts: list[float] = []
+    symbol_code = ""
+
+    for entry in timeseries[:24]:
+        d = entry.get("data", {})
+        inst_t = d.get("instant", {}).get("details", {}).get("air_temperature")
+        if inst_t is not None:
+            temps_24h.append(float(inst_t))
+        next_block = d.get("next_1_hours") or d.get("next_6_hours") or {}
+        if not symbol_code:
+            symbol_code = next_block.get("summary", {}).get("symbol_code", "")
+        precip_val = next_block.get("details", {}).get("precipitation_amount")
+        if precip_val is not None:
+            precip_amounts.append(float(precip_val))
+
+    temp_min = min(temps_24h) if temps_24h else temp_actual
+    temp_max = max(temps_24h) if temps_24h else temp_actual
+    emoji, descripcion, base_prob = _map_metno_symbol(symbol_code)
+
+    max_precip_mm = max(precip_amounts) if precip_amounts else 0.0
+    if max_precip_mm >= 5.0:
+        precip_pct = max(base_prob, 80)
+    elif max_precip_mm >= 1.0:
+        precip_pct = max(base_prob, 60)
+    elif max_precip_mm > 0.0:
+        precip_pct = max(base_prob, 40)
+    else:
+        precip_pct = base_prob
+
+    return {
+        "temperatura_actual": round(temp_actual, 1),
+        "temperatura_min": round(temp_min, 1),
+        "temperatura_max": round(temp_max, 1),
+        "condicion": descripcion,
+        "alerta_paraguas": _build_clima_umbrella_alert(precip_pct),
+        "actualizado_at": get_now_py().isoformat(),
+        "viento": viento_kmh,
+        "emoji": emoji,
+    }
+
+
+def obtener_datos_clima(use_cache: bool = True) -> dict[str, Any]:
+    """
+    Consulta el clima para Asunción, Paraguay con caché TTL en memoria,
+    proveedor secundario (Met.no) y respaldo stale-while-revalidate ante
+    rate limits (429) o caídas de red.
+    Si la consulta falla y no hay caché válida, devuelve el fallback seguro.
+    """
+    global _CLIMA_CACHE, _CLIMA_CACHE_TS
+
+    now_mono = time.monotonic()
+    ttl_seconds = _get_clima_cache_ttl()
+    stale_max_seconds = _get_clima_stale_max()
+
+    if (
+        use_cache
+        and _CLIMA_CACHE is not None
+        and (now_mono - _CLIMA_CACHE_TS) < ttl_seconds
+    ):
+        return copy.deepcopy(_CLIMA_CACHE)
+
+    try:
+        datos = _fetch_open_meteo_clima()
+        _CLIMA_CACHE = copy.deepcopy(datos)
+        _CLIMA_CACHE_TS = time.monotonic()
+        return datos
     except Exception as e:
         logger.error(f"Error obteniendo datos de clima: {e}")
+        try:
+            datos_sec = _fetch_secondary_clima()
+            _CLIMA_CACHE = copy.deepcopy(datos_sec)
+            _CLIMA_CACHE_TS = time.monotonic()
+            logger.info(
+                "Clima obtenido exitosamente desde proveedor secundario (Met.no)."
+            )
+            return datos_sec
+        except Exception as e_sec:
+            logger.warning(f"Error en proveedor climático secundario: {e_sec}")
+
+        if (
+            use_cache
+            and _CLIMA_CACHE is not None
+            and (time.monotonic() - _CLIMA_CACHE_TS) < stale_max_seconds
+        ):
+            logger.warning(
+                "Usando caché climática reciente (stale-while-revalidate) ante fallo externo."
+            )
+            return copy.deepcopy(_CLIMA_CACHE)
+
         return {
             "temperatura_actual": 0.0,
             "temperatura_min": 0.0,
@@ -359,7 +525,8 @@ def informe_estadistico_mensual(gamma_app: Any, chat_id: Any) -> Any:
 
     except Exception as e:
         logger.error(f"informe_estadistico_mensual: {e}")
-        gamma_app.bot.send_message(chat_id, f"❌ Error en cierre mensual: {e}")
+        safe_err = sanitize_sensitive_text(str(e))
+        gamma_app.bot.send_message(chat_id, f"❌ Error en cierre mensual: {safe_err}")
         return False
 
 

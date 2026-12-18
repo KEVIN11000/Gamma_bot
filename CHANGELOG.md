@@ -5,6 +5,29 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.1.6] - 2026-12-17
+
+### Corregido
+* **[P0] Migración de Modelo Gemini (`src/config.py`, `src/logic/ai_service.py`, `src/api/v1/routes_avisos.py`):**
+  * Reemplazo de referencias fijas a `gemini-2.5-flash` (retirado con `404 NOT_FOUND` en producción) por `get_gemini_model()` (default `gemini-3.5-flash-lite`, configurable vía `GEMINI_MODEL`).
+  * Fallback automático secuencial ante errores `404`/`NOT_FOUND` usando `GEMINI_FALLBACK_MODELS`.
+* **[P1] Resiliencia Climática ante `429 Too Many Requests` (`src/logic/cron_jobs.py`):**
+  * Caché en memoria con TTL configurable (`CLIMA_CACHE_TTL_SECONDS`, default 1800s) y respaldo *stale-while-revalidate* (`CLIMA_STALE_MAX_SECONDS`, default 21600s).
+  * Proveedor meteorológico secundario gratuito (`api.met.no`) normalizado al contrato `ClimaResponse` cuando Open-Meteo devuelve `429` o falla.
+* **[P2] Estabilización de Suite de Pruebas (`tests/test_mobile_api.py`):**
+  * Lectura dinámica de `VERSION` en `test_health_with_key` y fecha futura relativa en `test_contracts_parity_and_remediation`.
+* **[P2] Resiliencia de Google Calendar (`src/logic/logic.py`, `src/api/v1/routes_avisos.py`):**
+  * Reinicio de cliente singleton (`ConexionSheets.resetear_servicio_calendar()`) y reintento único ante `BrokenPipeError` / `ConnectionResetError` / `OSError(32, 104)`.
+  * Captura y persistencia del `event_id` real retornado por Google Calendar (`last_calendar_event_id`) y manejo idempotente ante `HttpError` `404`/`410` en `eliminar_aviso_calendar`.
+
+### Seguridad
+* **[P1] Sanitización Universal de Secretos en Logs y Telemetría (`src/logger_config.py`, `src/com/core/telemetry.py`, `src/flask_app.py`, `src/logic/cron_jobs.py`):**
+  * Nuevo filtro `SecretSanitizingFilter`, formateo sanitizado en `TimezoneFormatter.format()` y función `sanitize_sensitive_text()` para redactar URLs `/bot<ID>:<TOKEN>/`, query params sensibles, cabeceras `Bearer` y secretos de entorno (`INV-S1`).
+  * Defensa en profundidad en `GET /admin/logs` (sanitizando líneas históricas en disco) y en mensajes de error enviados a Telegram.
+  * **Nota Operativa Recomendada:** Debido a que logs previos al parche en PythonAnywhere registraron el token de Telegram en texto plano tras errores `ProxyError 503`, se recomienda rotar el token vía `@BotFather` y actualizar `.env` en producción.
+
+---
+
 ## [2.1.5] - 2026-11-12
 
 ### Seguridad

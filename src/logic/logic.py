@@ -273,6 +273,32 @@ class ConexionSheets:
             )
         return cls._servicio_calendar
 
+    @classmethod
+    def resetear_servicio_calendar(cls) -> None:
+        """Limpia el cliente singleton de Google Calendar para forzar reconexión."""
+        cls._servicio_calendar = None
+
+
+def _is_transient_socket_error(exc: Exception) -> bool:
+    """Detecta errores transitorios de socket cerrado (BrokenPipe / ConnectionReset)."""
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (32, 104):
+        return True
+    msg = str(exc).lower()
+    return "broken pipe" in msg or "connection reset" in msg
+
+
+def _is_calendar_not_found_error(exc: Exception) -> bool:
+    """Detecta respuestas 404/410 de Google Calendar al eliminar un evento inexistente."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status in (404, 410):
+        return True
+    msg = str(exc).lower()
+    return ("404" in msg or "410" in msg) and (
+        "not found" in msg or "notfound" in msg or "gone" in msg
+    )
+
 
 class AgenteAutonomoHoras:
     """
@@ -292,6 +318,7 @@ class AgenteAutonomoHoras:
         self.spreadsheet_id = spreadsheet_id or os.getenv("SPREADSHEET_ID", "")
         self._wb = None
         self._ws = None
+        self.last_calendar_event_id: str = ""
         if local_repo is not None:
             self.local_repo = local_repo
         else:
@@ -301,6 +328,21 @@ class AgenteAutonomoHoras:
                 self.local_repo = get_local_repository()
             except Exception:
                 self.local_repo = None
+
+    def _execute_calendar_with_retry(self, operation: Any) -> Any:
+        """Ejecuta una operación de Google Calendar con reconexión única ante socket cerrado."""
+        servicio = ConexionSheets.obtener_servicio_calendar()
+        try:
+            return operation(servicio)
+        except Exception as exc:
+            if not _is_transient_socket_error(exc):
+                raise
+            logger.warning(
+                f"⚠️ Conexión Google Calendar interrumpida ({exc}); reintentando con nueva sesión."
+            )
+            ConexionSheets.resetear_servicio_calendar()
+            servicio_nuevo = ConexionSheets.obtener_servicio_calendar()
+            return operation(servicio_nuevo)
 
     @property
     def cliente(self):
@@ -1279,11 +1321,11 @@ class AgenteAutonomoHoras:
             Exception: If an error occurs communicating with Google Calendar.
         """
         calendar_id = os.getenv("CALENDAR_ID")
+        self.last_calendar_event_id = ""
         if not calendar_id:
             return "❌ Error: Falta configurar CALENDAR_ID en tu archivo .env."
 
         try:
-            servicio = ConexionSheets.obtener_servicio_calendar()
             fecha_hora_str = f"{datos_evento['fecha']} {datos_evento['hora']}"
             try:
                 dt_inicio = datetime.strptime(fecha_hora_str, "%d/%m/%Y %H:%M")
@@ -1318,7 +1360,14 @@ class AgenteAutonomoHoras:
                 },
             }
 
-            servicio.events().insert(calendarId=calendar_id, body=evento).execute()
+            created = self._execute_calendar_with_retry(
+                lambda svc: svc.events()
+                .insert(calendarId=calendar_id, body=evento)
+                .execute()
+            )
+            self.last_calendar_event_id = (
+                str(created.get("id", "")) if isinstance(created, dict) else ""
+            )
             logger.info(
                 f"📅 Nuevo aviso guardado en Calendar: '{datos_evento['titulo']}'"
             )
@@ -1347,7 +1396,6 @@ class AgenteAutonomoHoras:
             return []
 
         try:
-            servicio = ConexionSheets.obtener_servicio_calendar()
             ahora = get_now_py()
             ahora_iso = ahora.isoformat()
 
@@ -1355,8 +1403,8 @@ class AgenteAutonomoHoras:
             limite_mes = ahora + timedelta(days=DIAS_LIMITE_AVISOS)
             limite_iso = limite_mes.isoformat()
 
-            eventos_result = (
-                servicio.events()
+            eventos_result = self._execute_calendar_with_retry(
+                lambda svc: svc.events()
                 .list(
                     calendarId=calendar_id,
                     timeMin=ahora_iso,
@@ -1410,10 +1458,19 @@ class AgenteAutonomoHoras:
             return None
 
         try:
-            servicio = ConexionSheets.obtener_servicio_calendar()
-            servicio.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+            self._execute_calendar_with_retry(
+                lambda svc: svc.events()
+                .delete(calendarId=calendar_id, eventId=event_id)
+                .execute()
+            )
             return True
         except Exception as e:
+            if _is_calendar_not_found_error(e):
+                logger.info(
+                    f"ℹ️ Evento Calendar '{event_id}' ya no existe (404/410); "
+                    "se considera eliminado de forma idempotente."
+                )
+                return True
             logger.error(f"❌ Error al eliminar evento en Calendar: {e}")
             return None
 

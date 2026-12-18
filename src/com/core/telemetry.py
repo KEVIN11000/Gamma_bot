@@ -36,14 +36,22 @@ SENSIBLE_ENV_KEYS = [
     "PANEL_CLAVE",
     "GITHUB_TOKEN",
     "GH_TOKEN",
+    "X_API_KEY",
+    "GAMMA_MOBILE_API_KEY",
+    "WHATSAPP_WEBHOOK_SECRET",
 ]
 
 
 def sanitizar_texto(texto: str) -> str:
-    """Reemplaza valores de variables sensibles por [REDACTED]."""
+    """Reemplaza valores de variables sensibles y tokens de bot por [REDACTED]."""
     if not texto:
         return ""
-    sanitizado = texto
+    try:
+        from logger_config import sanitize_sensitive_text
+
+        sanitizado = sanitize_sensitive_text(texto)
+    except Exception:
+        sanitizado = texto
     for key in SENSIBLE_ENV_KEYS:
         val = os.getenv(key)
         if val and len(val.strip()) > 3:
