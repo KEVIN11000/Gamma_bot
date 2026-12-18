@@ -3,7 +3,7 @@
 **Feature Branch**: `fix/remediacion-produccion-ci-v2-1-6`  
 **Spec Document**: [spec.md](file:///e:/PG/vcp-s/Gamma_bot/docs/specs/remediacion-produccion-y-ci-v2-1-6/spec.md)  
 **Plan Document**: [plan.md](file:///e:/PG/vcp-s/Gamma_bot/docs/specs/remediacion-produccion-y-ci-v2-1-6/plan.md)  
-**Status**: v2.1.6 Listo para Despliegue (T01–T11 completos; commit/push y cierre de issues CI autorizados; tasklist.md pendiente de confirmación)
+**Status**: Completado (v2.1.6 desplegado, 37 issues CI cerrados y `tasklist.md` archivado)
 
 > **Regla de Ejecución Atómica (Fase 2):** Se implementa **UNA sola tarea por turno**, en orden estricto `T01` → `T12` (de P0 a P3). No se pasa a la siguiente tarea hasta verificar en terminal los tests de la tarea actual y marcarla `[x]`.
 
@@ -116,7 +116,7 @@
     3. Re-ejecutar `pytest` tras actualizar `VERSION` para validar lectura dinámica en `test_health_with_key`.
   - **Criterio de Aceptación / Comando:** 100% de tests en verde y 0 hallazgos en `black`, `flake8`, `mypy` y `bandit`.
 
-- [ ] **T12: Gate de Autorización Humana (GitHub Issues, `tasklist.md` legacy y Despliegue)**
+- [x] **T12: Gate de Autorización Humana (GitHub Issues, `tasklist.md` legacy y Despliegue)**
   - **Archivos / Recursos:** Reporte final al usuario, `tickets/`, GitHub Issues `GHI-1`..`GHI-38`, `tasklist.md`
   - **Alcance:**
     1. Presentar reporte completo (`git status`, diff, evidencia textual de tests y linters).
