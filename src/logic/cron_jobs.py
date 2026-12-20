@@ -94,7 +94,15 @@ def resumen_semanal(bot: Any, chat_id: Any, spreadsheet_id: Any) -> Any:
     except Exception as e:
         logger.error(f"resumen_semanal: {e}")
         safe_err = sanitize_sensitive_text(str(e))
-        bot.send_message(chat_id, f"❌ Error al generar el resumen semanal: {safe_err}")
+        try:
+            bot.send_message(
+                chat_id, f"❌ Error al generar el resumen semanal: {safe_err}"
+            )
+        except Exception as notify_err:
+            logger.warning(
+                "resumen_semanal: no se pudo notificar error por Telegram: "
+                f"{sanitize_sensitive_text(str(notify_err))}"
+            )
         return False
 
 
@@ -526,7 +534,15 @@ def informe_estadistico_mensual(gamma_app: Any, chat_id: Any) -> Any:
     except Exception as e:
         logger.error(f"informe_estadistico_mensual: {e}")
         safe_err = sanitize_sensitive_text(str(e))
-        gamma_app.bot.send_message(chat_id, f"❌ Error en cierre mensual: {safe_err}")
+        try:
+            gamma_app.bot.send_message(
+                chat_id, f"❌ Error en cierre mensual: {safe_err}"
+            )
+        except Exception as notify_err:
+            logger.warning(
+                "informe_estadistico_mensual: no se pudo notificar error por Telegram: "
+                f"{sanitize_sensitive_text(str(notify_err))}"
+            )
         return False
 
 

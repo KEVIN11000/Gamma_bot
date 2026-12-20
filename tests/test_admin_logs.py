@@ -114,6 +114,65 @@ class TestAdminLogs(unittest.TestCase):
         self.assertNotIn("987654321:SECRET_XYZ", joined)
         self.assertIn("/bot[TELEGRAM_TOKEN_REDACTED]/sendMessage", joined)
 
+    def test_admin_telegram_status_403_without_secret(self) -> None:
+        client = self._make_app("clave_secreta_vigia")
+        resp = client.get("/admin/telegram-status")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_admin_telegram_status_ok_without_leaking_token(self) -> None:
+        from types import SimpleNamespace
+
+        client = self._make_app("clave_secreta_vigia")
+        import flask_app as fa_mod
+
+        fake_tok = "123456:FAKE_SECRET_TOKEN_999"
+        fa_mod.bot_instance.token = fake_tok
+        fa_mod.bot_instance.bot.get_me.return_value = SimpleNamespace(
+            username="GammaTestBot"
+        )
+        fa_mod.bot_instance.bot.get_webhook_info.return_value = SimpleNamespace(
+            url=f"https://kevin11000.pythonanywhere.com/{fake_tok}",
+            pending_update_count=2,
+            last_error_message="",
+        )
+
+        resp = client.get(
+            "/admin/telegram-status",
+            headers={"X-Cron-Secret": "clave_secreta_vigia"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        raw_text = resp.get_data(as_text=True)
+        self.assertNotIn(fake_tok, raw_text)
+        data = resp.get_json()
+        self.assertTrue(data["token_valid"])
+        self.assertEqual(data["bot_username"], "GammaTestBot")
+        self.assertTrue(data["webhook_set"])
+        self.assertTrue(data["webhook_matches_current_token"])
+        self.assertEqual(data["pending_update_count"], 2)
+        self.assertIsNone(data["error"])
+
+    def test_admin_telegram_status_handles_401_unauthorized(self) -> None:
+        client = self._make_app("clave_secreta_vigia")
+        import flask_app as fa_mod
+
+        fa_mod.bot_instance.bot.get_me.side_effect = RuntimeError(
+            "Error code: 401. Description: Unauthorized"
+        )
+        fa_mod.bot_instance.bot.get_webhook_info.side_effect = RuntimeError(
+            "Error code: 401. Description: Unauthorized"
+        )
+
+        resp = client.get(
+            "/admin/telegram-status",
+            headers={"X-Cron-Secret": "clave_secreta_vigia"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertFalse(data["token_valid"])
+        self.assertFalse(data["webhook_set"])
+        self.assertFalse(data["webhook_matches_current_token"])
+        self.assertIn("401", data["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

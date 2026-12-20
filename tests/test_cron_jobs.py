@@ -45,6 +45,28 @@ class TestCronJobs(unittest.TestCase):
         self.assertIn(3 * 24 * 60, reminders)
         self.assertIn(1 * 24 * 60, reminders)
 
+    def test_resumen_semanal_does_not_raise_when_telegram_returns_401(self):
+        from logic.cron_jobs import resumen_semanal
+
+        mock_bot = MagicMock()
+        mock_bot.send_message.side_effect = RuntimeError(
+            "Error code: 401. Description: Unauthorized"
+        )
+        with patch("logic.logic.ConexionSheets.obtener_cliente") as mock_cli:
+            mock_cli.side_effect = RuntimeError("Sheets error")
+            res = resumen_semanal(mock_bot, "123456", "sheet_id")
+        self.assertFalse(res)
+
+    def test_informe_mensual_does_not_raise_when_telegram_returns_401(self):
+        from logic.cron_jobs import informe_estadistico_mensual
+
+        mock_app = MagicMock()
+        mock_app.bot.send_message.side_effect = RuntimeError(
+            "Error code: 401. Description: Unauthorized"
+        )
+        res = informe_estadistico_mensual(mock_app, "123456")
+        self.assertFalse(res)
+
 
 if __name__ == "__main__":
     unittest.main()

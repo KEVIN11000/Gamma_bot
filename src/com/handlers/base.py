@@ -49,9 +49,7 @@ def _registrar_comandos_menu(bot: TeleBot) -> Any:
         comandos.append(BotCommand("debug", "Ver logs recientes del sistema."))
 
     bot.set_my_commands(comandos)
-
-
-logger.info("✅ Menú de comandos actualizado.")
+    logger.info("✅ Menú de comandos actualizado.")
 
 
 def register_base_handlers(bot: TeleBot, gamma_app: Any) -> Any:

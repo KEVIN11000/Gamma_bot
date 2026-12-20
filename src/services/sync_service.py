@@ -190,6 +190,9 @@ class SyncService:
                     )
                 fechas_ok: list[str] = []
 
+                # Caché local por período (mes, año) para evitar N+1 lecturas de cuota (429)
+                cache_hojas: dict[tuple[int, int], tuple[Any, list[str]]] = {}
+
                 # Agrupar jornadas por período (mes y año)
                 for j in pendientes:
                     f_iso = j.get("fecha", "")
@@ -202,11 +205,16 @@ class SyncService:
                     except Exception:
                         continue
 
-                    ws = self._obtener_o_crear_hoja_laboral(
-                        wb_laboral, mes=dt.month, anio=dt.year
-                    )
+                    periodo_key = (dt.month, dt.year)
+                    if periodo_key not in cache_hojas:
+                        ws_cached = self._obtener_o_crear_hoja_laboral(
+                            wb_laboral, mes=dt.month, anio=dt.year
+                        )
+                        fechas_col_cached = list(ws_cached.col_values(2))
+                        cache_hojas[periodo_key] = (ws_cached, fechas_col_cached)
+
+                    ws, fechas_col = cache_hojas[periodo_key]
                     fecha_display = self._normalizar_a_display(f_iso)
-                    fechas_col = ws.col_values(2)
 
                     # Búsqueda secuencial en rango operativo de filas (2..40)
                     fila_encontrada: int | None = None
@@ -260,6 +268,10 @@ class SyncService:
                             f"G{fila_destino}",
                             value_input_option="USER_ENTERED",
                         )
+                        # Mantener índice local actualizado para jornadas siguientes del mismo período
+                        while len(fechas_col) < fila_destino:
+                            fechas_col.append("")
+                        fechas_col[fila_destino - 1] = fecha_display
 
                     fechas_ok.append(f_iso)
 

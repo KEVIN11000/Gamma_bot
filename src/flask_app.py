@@ -220,7 +220,7 @@ def deploy() -> Any:
             from services.sync_service import SyncService
 
             sync_svc = SyncService(spreadsheet_id=os.getenv("SPREADSHEET_ID"))
-            res_sync = sync_svc.volcar_local_a_sheets(modulo="laboral", forzar=True)
+            res_sync = sync_svc.volcar_local_a_sheets(modulo="laboral", forzar=False)
             logger.info(
                 f"[deploy] Sincronización post-deploy: {res_sync.get('registros_sincronizados', 0)} registros conciliados."
             )
@@ -414,6 +414,63 @@ def admin_logs() -> Any:
         "lines": lines,
         "fallback_tickets": fallback_tickets,
     }, 200
+
+
+@app.route("/admin/telegram-status", methods=["GET"])
+@limiter.limit("20 per minute")
+def admin_telegram_status() -> Any:
+    """Diagnóstico seguro del token y webhook de Telegram sin exponer secretos.
+    Protegido con el header X-Cron-Secret.
+    """
+    if not _validar_cron_secret():
+        abort(403, "Token inválido")
+
+    token_valid = False
+    bot_username: str | None = None
+    webhook_set = False
+    webhook_matches = False
+    pending_update_count = 0
+    last_error_message = ""
+    err_msg: str | None = None
+
+    try:
+        me = bot_instance.bot.get_me()
+        token_valid = True
+        bot_username = getattr(me, "username", None)
+    except Exception as e:
+        err_msg = sanitize_sensitive_text(str(e))
+
+    try:
+        wh = bot_instance.bot.get_webhook_info()
+        wh_url = str(getattr(wh, "url", "") or "")
+        webhook_set = bool(wh_url)
+        current_tok = str(getattr(bot_instance, "token", "") or "")
+        webhook_matches = bool(
+            wh_url and current_tok and wh_url.rstrip("/").endswith(f"/{current_tok}")
+        )
+        pending_update_count = int(getattr(wh, "pending_update_count", 0) or 0)
+        last_error_message = sanitize_sensitive_text(
+            str(getattr(wh, "last_error_message", "") or "")
+        )
+    except Exception as e_wh:
+        wh_err = sanitize_sensitive_text(str(e_wh))
+        err_msg = f"{err_msg} | {wh_err}" if err_msg else wh_err
+
+    return (
+        jsonify(
+            {
+                "status": "ok",
+                "token_valid": token_valid,
+                "bot_username": bot_username,
+                "webhook_set": webhook_set,
+                "webhook_matches_current_token": webhook_matches,
+                "pending_update_count": pending_update_count,
+                "last_error_message": last_error_message,
+                "error": err_msg,
+            }
+        ),
+        200,
+    )
 
 
 @app.errorhandler(429)

@@ -468,3 +468,48 @@ def test_volcar_local_a_sheets_con_forzar(
             mes=11, anio=2026, modulo="laboral", forzar=True
         )
         assert res_forzar["registros_sincronizados"] == 1
+
+
+def test_volcar_local_a_sheets_caches_sheet_and_col_values_per_period(
+    local_repo_temp: LocalRepository,
+) -> None:
+    """Con 3 jornadas del mismo mes, solo debe leer worksheets() y col_values() 1 vez."""
+    for fecha, dia in [
+        ("2026-12-01", "Martes"),
+        ("2026-12-02", "Miércoles"),
+        ("2026-12-03", "Jueves"),
+    ]:
+        local_repo_temp.obtener_o_crear_jornada(fecha=fecha, dia=dia, modo="normal")
+        local_repo_temp.actualizar_jornada(
+            fecha=fecha,
+            hora_entrada="08:00",
+            hora_salida="17:00",
+            horas_decimal=8.0,
+            sincronizado_sheets=0,
+        )
+
+    mock_ws = MagicMock()
+    mock_ws.title = "Diciembre 2026"
+    mock_ws.col_values.return_value = ["Fecha"]
+
+    mock_wb = MagicMock()
+    mock_wb.worksheets.return_value = [mock_ws]
+    mock_wb.worksheet.return_value = mock_ws
+
+    mock_client = MagicMock()
+    mock_client.open_by_key.return_value = mock_wb
+
+    with patch("logic.logic.ConexionSheets.obtener_cliente", return_value=mock_client):
+        service = SyncService(
+            local_repo=local_repo_temp, spreadsheet_id="test_sheet_id"
+        )
+        res = service.volcar_local_a_sheets(modulo="laboral")
+
+    assert res["exito"] is True
+    assert res["registros_sincronizados"] == 3
+    assert mock_wb.worksheets.call_count == 1
+    assert mock_ws.col_values.call_count == 1
+    ranges_updated = [call.args[1] for call in mock_ws.update.call_args_list]
+    assert "A2:B2" in ranges_updated
+    assert "A3:B3" in ranges_updated
+    assert "A4:B4" in ranges_updated
